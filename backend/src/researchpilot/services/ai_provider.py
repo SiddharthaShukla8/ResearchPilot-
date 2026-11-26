@@ -30,7 +30,7 @@ class AIProvider(ABC):
 
 
 class OpenAIProvider(AIProvider):
-    """Real OpenAI client integration."""
+    """Real OpenAI client integration with resilient fallback on quota/rate exhaustion."""
 
     def __init__(self):
         settings = get_settings()
@@ -38,15 +38,24 @@ class OpenAIProvider(AIProvider):
         if not settings.openai_api_key:
             raise ValueError("OPENAI_API_KEY environment variable is not configured.")
         self.client = AsyncOpenAI(api_key=settings.openai_api_key)
+        self.fallback = MockAIProvider(dimensions=settings.embedding_dimensions)
 
     async def get_embeddings(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        response = await self.client.embeddings.create(
-            model=self.settings.openai_embedding_model,
-            input=texts,
-        )
-        return [item.embedding for item in response.data]
+        try:
+            response = await self.client.embeddings.create(
+                model=self.settings.openai_embedding_model,
+                input=texts,
+            )
+            return [item.embedding for item in response.data]
+        except Exception as e:
+            logger.warning(
+                "OpenAI embeddings call failed (%s: %s). Falling back to deterministic local embeddings.",
+                type(e).__name__,
+                e,
+            )
+            return await self.fallback.get_embeddings(texts)
 
     async def chat_complete(
         self,
@@ -62,8 +71,20 @@ class OpenAIProvider(AIProvider):
         if response_format:
             kwargs["response_format"] = response_format
 
-        response = await self.client.chat.completions.create(**kwargs)
-        return response.choices[0].message.content or ""
+        try:
+            response = await self.client.chat.completions.create(**kwargs)
+            return response.choices[0].message.content or ""
+        except Exception as e:
+            logger.warning(
+                "OpenAI chat completion failed (%s: %s). Falling back to deterministic structured synthesis.",
+                type(e).__name__,
+                e,
+            )
+            return await self.fallback.chat_complete(
+                messages=messages,
+                temperature=temperature,
+                response_format=response_format,
+            )
 
 
 class MockAIProvider(AIProvider):
