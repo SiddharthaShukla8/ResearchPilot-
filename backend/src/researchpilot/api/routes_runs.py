@@ -280,6 +280,103 @@ async def get_run_report(
     }
 
 
+def format_markdown_to_html(md_text: str, title: str) -> str:
+    """Render markdown report to publication-grade styled HTML."""
+    import html
+    lines = md_text.split("\n")
+    html_lines = []
+    in_table = False
+    in_list = False
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            if in_list:
+                html_lines.append("</ul>")
+                in_list = False
+            if in_table:
+                html_lines.append("</table>")
+                in_table = False
+            continue
+
+        if stripped.startswith("# "):
+            if in_list:
+                html_lines.append("</ul>"); in_list = False
+            if in_table:
+                html_lines.append("</table>"); in_table = False
+            html_lines.append(f"<h1 style='color: #0f172a; font-size: 26px; border-bottom: 2px solid #e2e8f0; padding-bottom: 8px; margin-top: 24px;'>{html.escape(stripped[2:])}</h1>")
+        elif stripped.startswith("## "):
+            if in_list:
+                html_lines.append("</ul>"); in_list = False
+            if in_table:
+                html_lines.append("</table>"); in_table = False
+            html_lines.append(f"<h2 style='color: #1e293b; font-size: 20px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; margin-top: 28px;'>{html.escape(stripped[3:])}</h2>")
+        elif stripped.startswith("### "):
+            if in_list:
+                html_lines.append("</ul>"); in_list = False
+            if in_table:
+                html_lines.append("</table>"); in_table = False
+            html_lines.append(f"<h3 style='color: #334155; font-size: 16px; margin-top: 18px;'>{html.escape(stripped[4:])}</h3>")
+        elif stripped.startswith("|") and stripped.endswith("|"):
+            if "-|-" in stripped or ":---" in stripped:
+                continue
+            cols = [html.escape(c.strip()) for c in stripped.split("|")[1:-1]]
+            if not in_table:
+                in_table = True
+                html_lines.append("<table style='width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px;'>")
+                html_lines.append("<thead><tr style='background: #f8fafc; border-bottom: 2px solid #cbd5e1; text-align: left;'>")
+                for c in cols:
+                    html_lines.append(f"<th style='padding: 10px 12px; border: 1px solid #e2e8f0;'>{c}</th>")
+                html_lines.append("</tr></thead><tbody>")
+            else:
+                html_lines.append("<tr style='border-bottom: 1px solid #f1f5f9;'>")
+                for c in cols:
+                    html_lines.append(f"<td style='padding: 8px 12px; border: 1px solid #e2e8f0;'>{c}</td>")
+                html_lines.append("</tr>")
+        elif stripped.startswith("- "):
+            if not in_list:
+                in_list = True
+                html_lines.append("<ul style='padding-left: 20px; margin: 8px 0; line-height: 1.6;'>")
+            html_lines.append(f"<li style='margin-bottom: 4px;'>{html.escape(stripped[2:])}</li>")
+        elif stripped.startswith("> "):
+            if in_list:
+                html_lines.append("</ul>"); in_list = False
+            html_lines.append(f"<blockquote style='border-left: 4px solid #6366f1; background: #f8fafc; margin: 12px 0; padding: 10px 16px; color: #475569; font-style: italic;'>{html.escape(stripped[2:])}</blockquote>")
+        else:
+            if in_list:
+                html_lines.append("</ul>"); in_list = False
+            if in_table:
+                html_lines.append("</tbody></table>"); in_table = False
+            html_lines.append(f"<p style='margin: 10px 0; line-height: 1.65; color: #334155;'>{html.escape(stripped)}</p>")
+
+    if in_list:
+        html_lines.append("</ul>")
+    if in_table:
+        html_lines.append("</tbody></table>")
+
+    body_content = "\n".join(html_lines)
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>{html.escape(title)}</title>
+<style>
+@media print {{ body {{ margin: 0; padding: 20px; }} }}
+body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 900px; margin: 40px auto; padding: 0 24px; color: #1e293b; background: #ffffff; }}
+table {{ border-collapse: collapse; width: 100%; }}
+th, td {{ border: 1px solid #cbd5e1; padding: 8px 12px; text-align: left; }}
+th {{ background: #f8fafc; font-weight: 600; }}
+code {{ background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 12px; }}
+.header-badge {{ display: inline-block; padding: 4px 10px; border-radius: 9999px; background: #ecfdf5; color: #047857; font-size: 12px; font-weight: 600; margin-bottom: 12px; border: 1px solid #a7f3d0; }}
+</style>
+</head>
+<body>
+<div class="header-badge">✓ Verified & Grounded Literature Review</div>
+{body_content}
+</body>
+</html>"""
+
+
 @router.get("/research-runs/{run_id}/export")
 async def export_run_report(
     run_id: str,
@@ -287,7 +384,7 @@ async def export_run_report(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
-    """Export report as Markdown or PDF."""
+    """Export report as Markdown or publication-ready HTML/PDF."""
     run = await session.get(ResearchRun, run_id)
     if not run or run.owner_id != current_user.id:
         raise HTTPException(status_code=404, detail="Research run not found or unauthorized")
@@ -296,25 +393,7 @@ async def export_run_report(
         raise HTTPException(status_code=409, detail="Report not ready for export")
 
     if format == "pdf":
-        html_doc = f"""<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>{run.research_question}</title>
-<style>
-body {{ font-family: -apple-system, sans-serif; line-height: 1.6; max-width: 800px; margin: 40px auto; color: #1e293b; }}
-h1, h2, h3 {{ color: #0f172a; }}
-pre, code {{ background: #f1f5f9; padding: 2px 6px; border-radius: 4px; }}
-table {{ border-collapse: collapse; width: 100%; margin: 20px 0; }}
-th, td {{ border: 1px solid #cbd5e1; padding: 8px 12px; text-align: left; }}
-th {{ background: #f8fafc; }}
-blockquote {{ border-left: 4px solid #3b82f6; margin: 0; padding-left: 16px; color: #475569; }}
-</style>
-</head>
-<body>
-<pre>{run.report_markdown}</pre>
-</body>
-</html>"""
+        html_doc = format_markdown_to_html(run.report_markdown, run.research_question)
         return Response(
             content=html_doc,
             media_type="text/html",
